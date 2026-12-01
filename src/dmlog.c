@@ -24,7 +24,7 @@ static dmlog_ctx_t default_ctx = NULL;
 
 /* Whether what is logged is also handed to dmlog_port_putc(): until a reader takes the log from the ring (dmlog_read_next()), which then
  * has it - a console that prints the ring would print it twice */
-static bool g_port_mirror = true;
+static bool g_port_mirror_off = false;      /* (zero: it stays out of .data, which the selector of dmod-boot has none of) */
 
 /**
  * @brief The output of the log that belongs to the target (a serial port, the debug unit of the core ...)
@@ -315,7 +315,7 @@ bool dmlog_putc(dmlog_ctx_t ctx, char c)
     if(dmlog_is_valid(ctx))
     {
         context_lock(ctx);
-        if(g_port_mirror)
+        if(!g_port_mirror_off)
         {
             dmlog_port_putc(c);
         }
@@ -475,7 +475,7 @@ bool dmlog_read_next(dmlog_ctx_t ctx)
     {
         wait_for_unlock(ctx);
         context_lock(ctx);
-        g_port_mirror = false;      // a reader has the log now: it is not given twice
+        g_port_mirror_off = true;      // a reader has the log now: it is not given twice
         
         // Clear read buffer
         memset(ctx->read_buffer, 0, DMOD_LOG_MAX_ENTRY_SIZE);
