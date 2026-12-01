@@ -25,6 +25,33 @@ static dmlog_ctx_t create_test_context(void) {
     return ctx;
 }
 
+// The output of the target: what is logged is handed to dmlog_port_putc() until a reader takes the log from the ring
+static char port_text[64];
+static size_t port_length = 0;
+
+void dmlog_port_putc(char c) {
+    if (port_length < sizeof(port_text) - 1) {
+        port_text[port_length++] = c;
+        port_text[port_length] = '\0';
+    }
+}
+
+static void test_port_mirror(void) {
+    TEST_SECTION("Output of the target");
+    reset_buffer();
+    dmlog_ctx_t ctx = create_test_context();
+    port_length = 0;
+    port_text[0] = '\0';
+
+    dmlog_puts(ctx, "boot\n");
+    ASSERT_TEST(strcmp(port_text, "boot\n") == 0, "A logged line is handed to the target's output");
+
+    ASSERT_TEST(dmlog_read_next(ctx) == true, "The line is in the ring as well");
+    dmlog_puts(ctx, "later\n");
+    ASSERT_TEST(strcmp(port_text, "boot\n") == 0, "Nothing is handed over once a reader takes the ring");
+    dmlog_destroy(ctx);
+}
+
 // Test: Context creation and validation
 static void test_context_creation(void) {
     TEST_SECTION("Context Creation and Validation");
@@ -480,7 +507,8 @@ int main(void) {
     printf("     DMLOG Unit Tests\n");
     printf("========================================\n");
     
-    // Run all tests
+    // Run all tests (the first one needs the output of the target not yet switched off by a read)
+    test_port_mirror();
     test_context_creation();
     test_basic_write();
     test_string_write();

@@ -22,6 +22,25 @@ struct dmlog_ctx
 /* Default DMLoG context */
 static dmlog_ctx_t default_ctx = NULL;
 
+/* Whether what is logged is also handed to dmlog_port_putc(): until a reader takes the log from the ring (dmlog_read_next()), which then
+ * has it - a console that prints the ring would print it twice */
+static bool g_port_mirror = true;
+
+/**
+ * @brief The output of the log that belongs to the target (a serial port, the debug unit of the core ...)
+ *
+ * Every character that is logged is handed over here as well as written to the ring, until something reads the ring. It is what shows
+ * the log of the start of a system whose console is not up yet, or whose ring is too small for the start. The default does nothing; a
+ * target gives its own (a strong definition replaces this weak one). It is called with the interrupts off: it has to be short and must
+ * never wait for the output without a bound.
+ *
+ * @param c The character.
+ */
+__attribute__((weak)) void dmlog_port_putc(char c)
+{
+    (void)c;
+}
+
 /* Global stdin flags for Dmod API stored in dmlog format */
 static dmlog_input_request_flags_t g_stdin_flags = DMLOG_INPUT_REQUEST_FLAG_LINE_MODE;
 
@@ -296,6 +315,10 @@ bool dmlog_putc(dmlog_ctx_t ctx, char c)
     if(dmlog_is_valid(ctx))
     {
         context_lock(ctx);
+        if(g_port_mirror)
+        {
+            dmlog_port_putc(c);
+        }
         if(ctx->ring.flags & DMLOG_FLAG_CLEAR_BUFFER)
         {
             dmlog_clear(ctx);
@@ -452,6 +475,7 @@ bool dmlog_read_next(dmlog_ctx_t ctx)
     {
         wait_for_unlock(ctx);
         context_lock(ctx);
+        g_port_mirror = false;      // a reader has the log now: it is not given twice
         
         // Clear read buffer
         memset(ctx->read_buffer, 0, DMOD_LOG_MAX_ENTRY_SIZE);
