@@ -147,4 +147,13 @@ DMOD_BUILTIN_API(dmlog, 1.0, void,             _input_request,     (dmlog_ctx_t 
 DMOD_BUILTIN_API(dmlog, 1.0, bool,             _file_send,         (dmlog_ctx_t ctx, const char* src_file_path, const char* dst_file_path) );
 DMOD_BUILTIN_API(dmlog, 1.0, bool,             _file_receive,      (dmlog_ctx_t ctx, const char* src_file_path, const char* dst_file_path) );
 
+/**
+ * @brief The output of the log that belongs to the target (weak: the default does nothing)
+ *
+ * What is logged is handed to it character by character, besides the ring, until a reader takes the log from the ring
+ * (dmlog_read_next()). A target replaces it with its own: a serial port, the debug unit of the core. It runs with the
+ * interrupts off, so it has to be short and never wait for the output without a bound.
+ */
+void dmlog_port_putc(char c);
+
 #endif // DMLOG_H
