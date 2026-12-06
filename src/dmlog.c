@@ -1266,6 +1266,15 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, uint32_t, _Stdin_GetFlags, ( void ) )
  * the flags used by Dmod_ReadKernel; otherwise sets them directly on the bound
  * driver via ioctl.
  *
+ * The DMOD_STDIN_FLAG_* vocabulary only describes ECHO and CANONICAL; the
+ * bound terminal may run flags this vocabulary has no name for - dmtty's ISIG
+ * (signal mode), among others, which keeps Ctrl+C meaningful while a shell
+ * line editor turns echo and canonical off for its own editing. The ioctl
+ * therefore changes only the two bits this API speaks and leaves every other
+ * bit of the driver's current flags alone, read back first. A bound file that
+ * does not answer the read-back (not a terminal) is set blindly, exactly as
+ * before.
+ *
  * A driver bound to DMOD_STDIN that itself falls back to Dmod_ReadKernel/
  * Dmod_WriteKernel when unbound underneath (e.g. dmtty's default, unbound
  * /dev/tty - see dmtty's handle_read()/handle_write()) is responsible for
@@ -1284,7 +1293,15 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, int, _Stdin_SetFlags, ( uint32_t Flags ) 
         return Dmod_SetKernelInputFlags(Flags);
     }
 
+    /* Read the driver's current flags back so the bits this vocabulary does
+     * not describe (ISIG and anything added later) survive the call; a driver
+     * that does not answer the query keeps the old blind-set behaviour. */
     uint32_t tty_flags = 0;
+    if (Dmod_Ioctl(resolvedFile, DMTTY_IOCTL_CMD_GET_FLAGS, &tty_flags) != 0)
+    {
+        tty_flags = 0;
+    }
+    tty_flags &= ~(DMTTY_FLAG_ECHO | DMTTY_FLAG_CANONICAL);
     if (Flags & DMOD_STDIN_FLAG_ECHO)      tty_flags |= DMTTY_FLAG_ECHO;
     if (Flags & DMOD_STDIN_FLAG_CANONICAL) tty_flags |= DMTTY_FLAG_CANONICAL;
     int result = Dmod_Ioctl(resolvedFile, DMTTY_IOCTL_CMD_SET_FLAGS, &tty_flags);
