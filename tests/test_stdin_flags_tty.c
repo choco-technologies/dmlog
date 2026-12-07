@@ -2,11 +2,15 @@
  * @file test_stdin_flags_tty.c
  * @brief Dmod_Stdin_SetFlags/GetFlags against a bound terminal.
  *
- * The DMOD_STDIN_FLAG_* vocabulary only names ECHO and CANONICAL, but the
- * terminal bound to stdin may run more flags than that - dmtty's ISIG keeps
- * Ctrl+C meaningful while a shell line editor turns echo and canonical off
- * for its own editing. Dmod_Stdin_SetFlags must therefore change only the
- * two bits it speaks and preserve everything else the driver reports.
+ * The DMOD_STDIN_FLAG_* vocabulary names ECHO, CANONICAL and ISIG, but the
+ * terminal bound to stdin may run more flags than that - a driver bit no
+ * vocabulary knows yet has to survive. The three named bits follow
+ * Dmod_Stdin_SetFlags exactly: a binary-protocol receiver (dmell's ymodem
+ * command) passes 0 for a plain raw terminal - signal mode off, so the
+ * interrupt character in its stream is data again - and a shell line editor
+ * round-trips GetFlags() to keep signal mode while it edits. Everything the
+ * vocabulary does not name is preserved; the ioctl changes only the bits it
+ * speaks.
  *
  * Unlike the other dmlog tests, this one binds DMOD_STDIN to a mock file
  * (dmod_test_stubs.c reports it unbound, which takes the kernel-input path
@@ -84,45 +88,47 @@ int Dmod_Ioctl(void* File, int Command, void* Arg)
     return -1;
 }
 
-// Test: SetFlags changes only ECHO/CANONICAL, preserves the rest
-static void test_setflags_preserves_unknown_tty_flags(void) {
-    TEST_SECTION("Dmod_Stdin_SetFlags preserves flags the vocabulary does not name");
+// Test: the three named bits follow the call, the unknown flags survive
+static void test_setflags_named_bits_follow_the_call(void) {
+    TEST_SECTION("Dmod_Stdin_SetFlags: ECHO, CANONICAL and ISIG follow the call; unknown flags survive");
 
-    // A terminal running with signal mode on, like dmtty's default
-    mock_tty_flags = MOCK_TTY_FLAG_ECHO | MOCK_TTY_FLAG_CANONICAL | MOCK_TTY_FLAG_ISIG;
+    // A terminal running with everything on, like dmtty's default plus a future flag
+    mock_tty_flags = MOCK_TTY_FLAG_ECHO | MOCK_TTY_FLAG_CANONICAL | MOCK_TTY_FLAG_ISIG | MOCK_TTY_FLAG_FUTURE;
 
-    // A shell line editor's raw mode: clear ECHO and CANONICAL...
+    // A binary receiver's raw mode (dmell's ymodem command): signal mode off
+    // too, so the interrupt character in the stream is data and not SIGINT...
     int result = Dmod_Stdin_SetFlags(0);
     ASSERT_TEST(result == 0, "SetFlags returns 0 on success");
-    ASSERT_TEST((mock_tty_flags & MOCK_TTY_FLAG_ISIG) != 0, "ISIG survives a raw-mode SetFlags(0)");
-    ASSERT_TEST((mock_tty_flags & (MOCK_TTY_FLAG_ECHO | MOCK_TTY_FLAG_CANONICAL)) == 0,
-                "ECHO and CANONICAL are cleared");
+    ASSERT_TEST(mock_tty_flags == MOCK_TTY_FLAG_FUTURE,
+                "SetFlags(0) clears ECHO, CANONICAL and ISIG - only the unknown flag survives");
 
-    // ...and restoring them must not disturb anything else
-    result = Dmod_Stdin_SetFlags(DMOD_STDIN_FLAG_ECHO | DMOD_STDIN_FLAG_CANONICAL);
+    // ...and the receiver's restore brings the terminal back exactly
+    result = Dmod_Stdin_SetFlags(DMOD_STDIN_FLAG_ECHO | DMOD_STDIN_FLAG_CANONICAL | DMOD_STDIN_FLAG_ISIG);
     ASSERT_TEST(result == 0, "SetFlags returns 0 on success");
-    ASSERT_TEST(mock_tty_flags == (MOCK_TTY_FLAG_ECHO | MOCK_TTY_FLAG_CANONICAL | MOCK_TTY_FLAG_ISIG),
-                "restore brings ECHO|CANONICAL back, ISIG untouched");
+    ASSERT_TEST(mock_tty_flags == (MOCK_TTY_FLAG_ECHO | MOCK_TTY_FLAG_CANONICAL | MOCK_TTY_FLAG_ISIG | MOCK_TTY_FLAG_FUTURE),
+                "restore brings the three bits back, the unknown flag untouched");
 
-    // A flag no DMOD_STDIN_FLAG_* names yet is preserved the same way
-    mock_tty_flags |= MOCK_TTY_FLAG_FUTURE;
-    Dmod_Stdin_SetFlags(0);
+    // A shell line editor (dmell's read_line): GetFlags, drop ECHO|CANONICAL,
+    // set - signal mode stays on, Ctrl+C still works while it edits
+    uint32_t original = Dmod_Stdin_GetFlags();
+    ASSERT_TEST((original & DMOD_STDIN_FLAG_ISIG) != 0, "GetFlags reports ISIG");
+    result = Dmod_Stdin_SetFlags(original & ~(DMOD_STDIN_FLAG_ECHO | DMOD_STDIN_FLAG_CANONICAL));
     ASSERT_TEST(mock_tty_flags == (MOCK_TTY_FLAG_ISIG | MOCK_TTY_FLAG_FUTURE),
-                "an unknown future flag survives, only the two spoken bits changed");
+                "the editor's raw mode keeps signal mode on");
 }
 
 // Test: GetFlags maps the terminal flags onto the vocabulary
 static void test_getflags_maps_the_vocabulary(void) {
     TEST_SECTION("Dmod_Stdin_GetFlags maps the terminal flags to the vocabulary");
 
-    mock_tty_flags = MOCK_TTY_FLAG_ECHO | MOCK_TTY_FLAG_CANONICAL | MOCK_TTY_FLAG_ISIG;
+    mock_tty_flags = MOCK_TTY_FLAG_ECHO | MOCK_TTY_FLAG_CANONICAL | MOCK_TTY_FLAG_ISIG | MOCK_TTY_FLAG_FUTURE;
     uint32_t flags = Dmod_Stdin_GetFlags();
-    ASSERT_TEST((flags & DMOD_STDIN_FLAG_ECHO) != 0, "ECHO is reported");
-    ASSERT_TEST((flags & DMOD_STDIN_FLAG_CANONICAL) != 0, "CANONICAL is reported");
+    ASSERT_TEST(flags == (DMOD_STDIN_FLAG_ECHO | DMOD_STDIN_FLAG_CANONICAL | DMOD_STDIN_FLAG_ISIG),
+                "the three vocabulary bits are reported, the unknown one is not");
 
     mock_tty_flags = MOCK_TTY_FLAG_ISIG;
     flags = Dmod_Stdin_GetFlags();
-    ASSERT_TEST(flags == 0, "a terminal with only ISIG reports no vocabulary flags");
+    ASSERT_TEST(flags == DMOD_STDIN_FLAG_ISIG, "a terminal with only signal mode reports ISIG");
 }
 
 // Test: a bound file that does not answer the read-back keeps the blind set
@@ -147,7 +153,7 @@ int main(void) {
     printf("     DMOD Stdin Flags (tty) Tests\n");
     printf("========================================\n");
 
-    test_setflags_preserves_unknown_tty_flags();
+    test_setflags_named_bits_follow_the_call();
     test_getflags_maps_the_vocabulary();
     test_setflags_driver_without_flag_ioctls();
 

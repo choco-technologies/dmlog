@@ -1154,9 +1154,10 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, size_t ,_ReadKernel, ( void* Buffer, size
  * Dmod_Getc/Dmod_Gets go through Dmod_FileRead -> the driver mounted at that
  * path, so ECHO/CANONICAL there is controlled by that driver's own ioctl,
  * not this dmlog-local state. The command/flag numbers below intentionally
- * duplicate dmtty_ioctl_cmd_get_flags/set_flags and dmtty_flag_echo/canonical
- * (see dmtty_types.h) rather than taking a build dependency on dmtty from
- * this foundational module - only dmtty currently implements this ioctl.
+ * duplicate dmtty_ioctl_cmd_get_flags/set_flags and the dmtty_flag_echo/
+ * canonical/isig bits (see dmtty_types.h) rather than taking a build
+ * dependency on dmtty from this foundational module - only dmtty currently
+ * implements this ioctl.
  * dmtty's private commands start at DMDRVI_IOCTL_CUSTOM_BASE (0x1000) since
  * dmtty 1.1 - keep these in sync with dmtty_types.h.
  */
@@ -1164,6 +1165,7 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, size_t ,_ReadKernel, ( void* Buffer, size
 #define DMTTY_IOCTL_CMD_SET_FLAGS 0x1001
 #define DMTTY_FLAG_ECHO      ((uint32_t)(1u << 0))
 #define DMTTY_FLAG_CANONICAL ((uint32_t)(1u << 1))
+#define DMTTY_FLAG_ISIG      ((uint32_t)(1u << 2))
 
 /**
  * @brief Get the current kernel-level input flags (dmlog's own strong override of
@@ -1226,12 +1228,13 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, int, _SetKernelInputFlags, ( uint32_t Fla
 /**
  * @brief Get the current stdin flags.
  *
- * Returns the current stdin flags that control ECHO and CANONICAL mode.
+ * Returns the current stdin flags: ECHO, CANONICAL and ISIG (signal mode).
  * Resolves DMOD_STDIN exactly like Dmod_FileRead/Dmod_FileWrite do (see
  * Dmod_LockStdio): if nothing is bound, falls back to Dmod_GetKernelInputFlags(),
  * the flags used by Dmod_ReadKernel; otherwise queries the bound driver via ioctl.
  *
- * @return uint32_t Current stdin flags (DMOD_STDIN_FLAG_ECHO, DMOD_STDIN_FLAG_CANONICAL).
+ * @return uint32_t Current stdin flags (DMOD_STDIN_FLAG_ECHO, DMOD_STDIN_FLAG_CANONICAL,
+ * DMOD_STDIN_FLAG_ISIG).
  */
 DMOD_INPUT_API_DECLARATION( Dmod, 1.0, uint32_t, _Stdin_GetFlags, ( void ) )
 {
@@ -1253,27 +1256,31 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, uint32_t, _Stdin_GetFlags, ( void ) )
     uint32_t flags = 0;
     if (tty_flags & DMTTY_FLAG_ECHO)      flags |= DMOD_STDIN_FLAG_ECHO;
     if (tty_flags & DMTTY_FLAG_CANONICAL) flags |= DMOD_STDIN_FLAG_CANONICAL;
+    if (tty_flags & DMTTY_FLAG_ISIG)      flags |= DMOD_STDIN_FLAG_ISIG;
     return flags;
 }
 
 /**
  * @brief Set the stdin flags.
  *
- * Sets the stdin flags that control ECHO and CANONICAL mode for
- * subsequent Dmod_Getc and Dmod_Gets calls.
+ * Sets the stdin flags that control ECHO, CANONICAL and ISIG (signal
+ * mode) for subsequent Dmod_Getc and Dmod_Gets calls.
  * Resolves DMOD_STDIN exactly like Dmod_FileRead/Dmod_FileWrite do (see
  * Dmod_LockStdio): if nothing is bound, falls back to Dmod_SetKernelInputFlags(),
  * the flags used by Dmod_ReadKernel; otherwise sets them directly on the bound
  * driver via ioctl.
  *
- * The DMOD_STDIN_FLAG_* vocabulary only describes ECHO and CANONICAL; the
- * bound terminal may run flags this vocabulary has no name for - dmtty's ISIG
- * (signal mode), among others, which keeps Ctrl+C meaningful while a shell
- * line editor turns echo and canonical off for its own editing. The ioctl
- * therefore changes only the two bits this API speaks and leaves every other
- * bit of the driver's current flags alone, read back first. A bound file that
- * does not answer the read-back (not a terminal) is set blindly, exactly as
- * before.
+ * The vocabulary names ECHO, CANONICAL and ISIG (signal mode: dmtty's line
+ * discipline turns the interrupt character into SIGINT for the foreground
+ * process). The three bits follow @p Flags exactly: a shell line editor
+ * round-trips GetFlags() and keeps signal mode while it turns echo and
+ * canonical off for its own editing, and a binary-protocol receiver on the
+ * console (dmell's ymodem command) passes 0 - signal mode off - so the
+ * interrupt character inside its stream is data again instead of SIGINT.
+ * The ioctl changes only the bits this vocabulary speaks and leaves every
+ * other bit of the driver's current flags alone, read back first. A bound
+ * file that does not answer the read-back (not a terminal) is set blindly,
+ * exactly as before.
  *
  * A driver bound to DMOD_STDIN that itself falls back to Dmod_ReadKernel/
  * Dmod_WriteKernel when unbound underneath (e.g. dmtty's default, unbound
@@ -1282,7 +1289,8 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, uint32_t, _Stdin_GetFlags, ( void ) )
  * it forwards reads/writes there - from here, such a driver is indistinguishable
  * from one that is genuinely bound to a real backing file.
  *
- * @param Flags New stdin flags (DMOD_STDIN_FLAG_ECHO, DMOD_STDIN_FLAG_CANONICAL).
+ * @param Flags New stdin flags (DMOD_STDIN_FLAG_ECHO, DMOD_STDIN_FLAG_CANONICAL,
+ * DMOD_STDIN_FLAG_ISIG).
  * @return int 0 on success.
  */
 DMOD_INPUT_API_DECLARATION( Dmod, 1.0, int, _Stdin_SetFlags, ( uint32_t Flags ) )
@@ -1294,16 +1302,17 @@ DMOD_INPUT_API_DECLARATION( Dmod, 1.0, int, _Stdin_SetFlags, ( uint32_t Flags ) 
     }
 
     /* Read the driver's current flags back so the bits this vocabulary does
-     * not describe (ISIG and anything added later) survive the call; a driver
+     * not describe (anything added later) survive the call; a driver
      * that does not answer the query keeps the old blind-set behaviour. */
     uint32_t tty_flags = 0;
     if (Dmod_Ioctl(resolvedFile, DMTTY_IOCTL_CMD_GET_FLAGS, &tty_flags) != 0)
     {
         tty_flags = 0;
     }
-    tty_flags &= ~(DMTTY_FLAG_ECHO | DMTTY_FLAG_CANONICAL);
+    tty_flags &= ~(DMTTY_FLAG_ECHO | DMTTY_FLAG_CANONICAL | DMTTY_FLAG_ISIG);
     if (Flags & DMOD_STDIN_FLAG_ECHO)      tty_flags |= DMTTY_FLAG_ECHO;
     if (Flags & DMOD_STDIN_FLAG_CANONICAL) tty_flags |= DMTTY_FLAG_CANONICAL;
+    if (Flags & DMOD_STDIN_FLAG_ISIG)      tty_flags |= DMTTY_FLAG_ISIG;
     int result = Dmod_Ioctl(resolvedFile, DMTTY_IOCTL_CMD_SET_FLAGS, &tty_flags);
     Dmod_UnlockStdio(DMOD_STDIN);
     return result;
